@@ -7,9 +7,9 @@ const mangayomiSources = [{
     "typeSource": "single",
     "itemType": 2,
     "isNsfw": false,
-    "version": "0.0.27",
+    "version": "0.0.28",
     "pkgPath": "",
-    "notes": "wsg"
+    "notes": "I really badly needed this ngl."
 }];
 
 // The page size the site itself uses.
@@ -379,10 +379,10 @@ class DefaultExtension extends MProvider {
             key: "auth_token",
             editTextPreference: {
                 title: "Asura Login Token",
-                summary: "Optional. Only if WebView login does not work. Keep it private.",
+                summary: "Optional. For Premium users to unlock Locked chapters manually.",
                 value: "",
                 dialogTitle: "Asura Login Token",
-                dialogMessage: "Paste the Authorization value from your own login."
+                dialogMessage: "Paste the Authorization value."
             }
         }];
     }
