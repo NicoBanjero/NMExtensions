@@ -1,0 +1,23 @@
+[
+  {
+    "name": "Asura Scans",
+    "lang": "en",
+    "baseUrl": "https://asurascans.com",
+    "apiUrl": "https://api.asurascans.com",
+    "iconUrl": "https://asurascans.com/images/logo.webp",
+    "typeSource": "single",
+    "itemType": 2,
+    "isNsfw": false,
+    "version": "0.0.27",
+    "pkgPath": "",
+    "notes": "wsg",
+    "id": 1357836819,
+    "sourceCodeUrl": "https://raw.githubusercontent.com/Nicoe-4/Novel-extensions/main/novel/asurascans_novels.js",
+    "sourceCodeLanguage": 1,
+    "appMinVerReq": "",
+    "dateFormat": "",
+    "dateFormatLocale": "",
+    "hasCloudflare": false,
+    "isFullData": false
+  }
+]
