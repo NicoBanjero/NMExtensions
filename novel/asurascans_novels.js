@@ -1,0 +1,389 @@
+const mangayomiSources = [{
+    "name": "Asura Scans",
+    "lang": "en",
+    "baseUrl": "https://asurascans.com",
+    "apiUrl": "https://api.asurascans.com",
+    "iconUrl": "https://asurascans.com/images/logo.webp",
+    "typeSource": "single",
+    "itemType": 2,
+    "isNsfw": false,
+    "version": "0.0.27",
+    "pkgPath": "",
+    "notes": "wsg"
+}];
+
+// The page size the site itself uses.
+const DefaultPageSize = 20;
+const MonthNames = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+// Runs inside a hidden WebView on asurascans.com. It reads the login you made in
+// the app's WebView, waiting a while for the site to renew an expired token.
+const ReadTokenScript = `(function () {
+    if (location.protocol !== "https:" || !/(^|\\.)asurascans\\.com$/.test(location.hostname)) return;
+    var Tries = 0;
+    function IsFresh(Token) {
+        try {
+            var Payload = JSON.parse(atob(Token.split(".")[1].replace(/-/g, "+").replace(/_/g, "/")));
+            return !Payload.exp || Payload.exp * 1000 > Date.now() + 30000;
+        } catch (Failure) {
+            return false;
+        }
+    }
+    function Check() {
+        var Match = document.cookie.match(/(?:^|; )access_token=([^;]*)/);
+        var Found = [Match && decodeURIComponent(Match[1]), localStorage.getItem("access_token")];
+        var Token = Found.filter(function (Value) { return Value && IsFresh(Value); })[0];
+        if (Token || ++Tries >= 20) {
+            window.flutter_inappwebview.callHandler("setResponse", Token || "");
+        } else {
+            setTimeout(Check, 500);
+        }
+    }
+    Check();
+})();`;
+// A 'thought': an opening quote after a space or similar, up to a closing quote
+// that is not followed by a letter. This leaves apostrophes (don't) alone.
+const ThoughtPattern = /(^|[\s(\["“—–…-])(['‘](?=[^\s'‘’])(?:[^'‘’]|['’](?=[A-Za-zÀ-ÿ]))*?[^\s'‘’]['’])(?![A-Za-zÀ-ÿ0-9])/g;
+// The site writes **bold** and *italic* with asterisks. Asterisks inside words
+// (f*ck) or standing alone (* * *) are left as they are.
+const BoldPattern = /(^|[^A-Za-zÀ-ÿ0-9*])\*\*(?=[^\s*])([^*]*?[^\s*])\*\*(?![A-Za-zÀ-ÿ0-9*])/g;
+const ItalicPattern = /(^|[^A-Za-zÀ-ÿ0-9*])\*(?=[^\s*])([^*]*?[^\s*])\*(?![A-Za-zÀ-ÿ0-9*])/g;
+const TrailingDatePattern = /(just now|yesterday|last week|\d+\s*(?:mo|[smhdwy])\s*ago|[A-Z][a-z]{2} \d{1,2}, \d{4})\s*$/;
+
+class DefaultExtension extends MProvider {
+    // Both addresses come from the source's Base URL and API URL settings.
+    get site() {
+        return this.source.baseUrl.replace(/\/+$/, "").replace(/\/novels$/, "");
+    }
+
+    get api() {
+        return this.source.apiUrl.replace(/\/+$/, "") + "/api/novel-series";
+    }
+
+    getHeaders(Url) {
+        return { "Referer": this.site + "/" };
+    }
+
+    get supportsLatest() {
+        return true;
+    }
+
+    // The app can read UTF-8 pages as Latin-1, which garbles quotes, dashes
+    // and accented letters. This turns such text back into UTF-8.
+    fixEncoding(Text) {
+        // Characters above 255 mean the text was already decoded correctly.
+        if (/[^\x00-\xff]/.test(Text)) return Text;
+        try {
+            return decodeURIComponent(Text.replace(/%/g, "%25").replace(/[\x80-\xff]/g,
+                (Character) => "%" + Character.charCodeAt(0).toString(16)));
+        } catch (Failure) {
+            return Text;
+        }
+    }
+
+    squash(Text) {
+        return (Text || "").replace(/\s+/g, " ").trim();
+    }
+
+    // One page of the site's novel list. Needs no login.
+    async fetchList(SortOrder, Genre, Offset, Limit) {
+        const QueryString = (Genre ? "genres=" + encodeURIComponent(Genre) + "&" : "") +
+            "sort=" + SortOrder + "&limit=" + Limit + "&offset=" + Offset;
+        const Response = await new Client().get(this.api + "?" + QueryString, this.getHeaders(this.api));
+        const Novels = JSON.parse(this.fixEncoding(Response.body)).data;
+        if (!Array.isArray(Novels)) throw new Error("The novel list was not in the expected format");
+        return Novels;
+    }
+
+    toEntry(Novel) {
+        return {
+            name: Novel.title,
+            link: this.site + "/novels/" + Novel.slug,
+            imageUrl: Novel.cover_url || this.site + "/images/logo.webp"
+        };
+    }
+
+    async listPage(SortOrder, PageNumber) {
+        // Popular and Latest use the page size chosen in the settings.
+        const PageSize = parseInt(new SharedPreferences().get("page_size"), 10) || DefaultPageSize;
+        const PageNovels = await this.fetchList(SortOrder, "", (PageNumber - 1) * PageSize, PageSize);
+        return { list: PageNovels.map((Novel) => this.toEntry(Novel)), hasNextPage: PageNovels.length === PageSize };
+    }
+
+    async getPopular(PageNumber) {
+        return this.listPage("popular", PageNumber);
+    }
+
+    async getLatestUpdates(PageNumber) {
+        return this.listPage("update", PageNumber);
+    }
+
+    // Reads every page for the chosen genre, then matches titles and sorts here.
+    async search(Query, PageNumber, Filters) {
+        const FindFilter = (Type) => (Filters || []).find((Filter) => Filter.type === Type);
+        const ChosenValue = (Type) => {
+            const Filter = FindFilter(Type);
+            return Filter ? Filter.values[Filter.state].value : "";
+        };
+        // The site takes several genres as one comma-separated value.
+        const GenreGroup = FindFilter("genres");
+        const Genre = GenreGroup ? GenreGroup.state.filter((GenreName) => GenreName.state).map((GenreName) => GenreName.value).join(",") : "";
+        const Status = ChosenValue("status");
+        const SortOrder = ChosenValue("sort");
+        const MinimumFilter = FindFilter("min_chapters");
+        const MinimumChapters = parseInt(MinimumFilter && MinimumFilter.state, 10) || 0;
+
+        const SeenSlugs = {};
+        const AllNovels = [];
+        for (let PageIndex = 0; PageIndex < 50; PageIndex++) {
+            const PageNovels = await this.fetchList("update", Genre, PageIndex * DefaultPageSize, DefaultPageSize);
+            const NewNovels = PageNovels.filter((Novel) => !SeenSlugs[Novel.slug]);
+            for (const Novel of NewNovels) {
+                SeenSlugs[Novel.slug] = true;
+                AllNovels.push(Novel);
+            }
+            if (PageNovels.length < DefaultPageSize || !NewNovels.length) break;
+        }
+
+        const Normalize = (Value) => (Value || "").toLowerCase().replace(/[’']/g, "");
+        const SearchText = Normalize(Query.trim());
+        const Results = AllNovels.filter((Novel) =>
+            (!Status || (Novel.status || "").toLowerCase() === Status) &&
+            (Novel.chapter_count || 0) >= MinimumChapters &&
+            (Normalize(Novel.title).includes(SearchText) || Normalize(Novel.alternative_titles).includes(SearchText)));
+
+        const CompareTitles = (First, Second) => First.title.localeCompare(Second.title);
+        const NumberField = { rating: "rating", chapter_count: "chapter_count", bookmarks: "bookmarks" }[SortOrder];
+        if (SortOrder === "az") Results.sort(CompareTitles);
+        if (SortOrder === "za") Results.sort((First, Second) => CompareTitles(Second, First));
+        if (NumberField) Results.sort((First, Second) => (Second[NumberField] || 0) - (First[NumberField] || 0) || CompareTitles(First, Second));
+
+        return { list: Results.map((Novel) => this.toEntry(Novel)), hasNextPage: false };
+    }
+
+    toTimestamp(Text) {
+        if (!Text) return null;
+        const FullDate = Text.match(/^([A-Z][a-z]{2}) (\d{1,2}), (\d{4})$/);
+        if (FullDate) return String(Date.UTC(+FullDate[3], MonthNames.indexOf(FullDate[1]), +FullDate[2]));
+        const DayMs = 86400000;
+        if (Text === "just now") return String(Date.now());
+        if (Text === "yesterday") return String(Date.now() - DayMs);
+        if (Text === "last week") return String(Date.now() - 7 * DayMs);
+        const RelativeDate = Text.match(/^(\d+)\s*(mo|[smhdwy])/);
+        if (!RelativeDate) return null;
+        const UnitMs = { s: 1000, m: 60000, h: 3600000, d: DayMs, w: 7 * DayMs, mo: 30 * DayMs, y: 365 * DayMs };
+        return String(Date.now() - +RelativeDate[1] * UnitMs[RelativeDate[2]]);
+    }
+
+    async getDetail(Url) {
+        const Path = (Url || "").trim()
+            .replace(/^https?:\/\/[^/]+/, "")
+            .replace(/[?#].*$/, "")
+            .replace(/\/$/, "");
+        if (!/^\/novels\/[^/]+$/.test(Path)) throw new Error('Not a novel URL: "' + Url + '"');
+        const Response = await new Client().get(this.site + Path, this.getHeaders(this.site));
+        const PageDocument = new Document(this.fixEncoding(Response.body));
+        const GetMetaContent = (Property) => {
+            const Element = PageDocument.selectFirst('meta[property="' + Property + '"]');
+            return Element ? Element.attr("content") || "" : "";
+        };
+
+        const Genres = [];
+        for (const Link of PageDocument.select('a[href*="genres="]')) {
+            const GenreName = this.squash(Link.text);
+            if (GenreName && !Genres.includes(GenreName)) Genres.push(GenreName);
+        }
+        const AuthorLink = PageDocument.selectFirst('a[href*="author="]');
+
+        const Body = PageDocument.selectFirst("body");
+        const StatusMatch = (Body ? Body.text : "").match(/Status\s*(ongoing|completed|hiatus|dropped|cancell?ed)/i);
+        const StatusCodes = { ongoing: 0, completed: 1, hiatus: 2, dropped: 3, canceled: 3, cancelled: 3 };
+        const Status = StatusMatch ? StatusCodes[StatusMatch[1].toLowerCase()] : 5;
+
+        const SeenSlugs = {};
+        const Chapters = [];
+        for (const Link of PageDocument.select('a[href*="/chapter/"]')) {
+            const ChapterPath = (Link.attr("href") || "").replace(/^https?:\/\/[^/]+/, "");
+            if (!ChapterPath.startsWith(Path + "/chapter/") || SeenSlugs[ChapterPath]) continue;
+            let Text = this.squash(Link.text);
+            // Skips the "First Chapter" and "Latest Chapter" buttons.
+            if (!/^Chapter\s*\d/.test(Text)) continue;
+            SeenSlugs[ChapterPath] = true;
+            // Take the number from the address and cut it off before looking
+            // for the date, which can be glued to it on untitled chapters.
+            const ChapterNumber = ChapterPath.split("/chapter/")[1].replace(/[/?#].*$/, "");
+            const Prefix = Text.match(new RegExp("^Chapter\\s*" + ChapterNumber.replace(/\./g, "\\.")));
+            let Remainder = Prefix ? Text.slice(Prefix[0].length) : Text.replace(/^Chapter\s*/, "");
+            const DateMatch = Remainder.match(TrailingDatePattern);
+            if (DateMatch) Remainder = Remainder.slice(0, DateMatch.index);
+            Remainder = Remainder.trim();
+            Text = "Chapter " + (Prefix ? ChapterNumber + (Remainder ? " " + Remainder : "") : Remainder || ChapterNumber);
+            const Chapter = { name: Text, url: this.site + ChapterPath };
+            const Timestamp = this.toTimestamp(DateMatch && DateMatch[1]);
+            if (Timestamp) Chapter.dateUpload = Timestamp;
+            Chapters.push(Chapter);
+        }
+        const GetNumber = (Entry) => parseFloat(Entry.url.split("/chapter/")[1]) || 0;
+        Chapters.sort((Link, Other) => GetNumber(Other) - GetNumber(Link));
+
+        return {
+            link: this.site + Path,
+            name: GetMetaContent("og:title").replace(/ - Asura Scans$/, ""),
+            imageUrl: GetMetaContent("og:image") || this.site + "/images/logo.webp",
+            description: GetMetaContent("og:description"),
+            author: AuthorLink ? this.squash(AuthorLink.text) : "",
+            status: Status,
+            genre: Genres,
+            chapters: Chapters
+        };
+    }
+
+    // Your current token from the app's WebView login, or "" if there is none.
+    async getWebViewToken() {
+        try {
+            return (await evaluateJavascriptViaWebview("https://asurascans.com/", {}, [ReadTokenScript], 20)) || "";
+        } catch (Failure) {
+            return "";
+        }
+    }
+
+    // Optional fallback: a token typed into this source's settings.
+    getSavedToken() {
+        const SavedToken = new SharedPreferences().get("auth_token") || "";
+        return SavedToken.trim().replace(/^(authorization:\s*)?(bearer\s+)?/i, "");
+    }
+
+    // The site decides what your account may open. Returns null on failure.
+    async fetchChapter(Url, Token) {
+        const UrlParts = Url.match(/\/novels\/([^/?#]+)\/chapter\/([^/?#]+)/);
+        if (!UrlParts) return null;
+        const Headers = this.getHeaders(Url);
+        // The token is only ever sent to the Asura API.
+        if (Token && /^https:\/\/api\.asurascans\.com\//.test(this.api)) Headers["Authorization"] = "Bearer " + Token;
+        const Response = await new Client().get(this.api + "/" + UrlParts[1] + "/chapter/" + UrlParts[2], Headers);
+        try {
+            const Json = JSON.parse(this.fixEncoding(Response.body));
+            return Json.data || Json;
+        } catch (Failure) {
+            return null;
+        }
+    }
+
+    // Formats asterisks and quoted thoughts in the text only, never inside tags.
+    italicizeThoughts(Html) {
+        return Html.replace(/&#0*39;|&#x0*27;|&apos;/gi, "'")
+            .replace(/&#0*42;|&#x0*2a;|&ast;/gi, "*")
+            .split(/(<[^>]*>)/)
+            .map((Part) => Part.startsWith("<") ? Part : Part
+                .replace(BoldPattern, "$1<b>$2</b>")
+                // All capitals, such as *BOOM*, is a sound: bold. Other text is italic.
+                .replace(ItalicPattern, (Match, Before, Words) => {
+                    const IsSound = Words === Words.toUpperCase() && /[A-Z].*[A-Z]/.test(Words);
+                    return Before + (IsSound ? "<b>" + Words + "</b>" : "<i>" + Words + "</i>");
+                })
+                // Quotes right after a new tag were already italicized above.
+                .split(/(<[^>]*>)/)
+                .map((Piece) => Piece.replace(ThoughtPattern, "$1<i>$2</i>"))
+                .join(""))
+            .join("");
+    }
+
+    async getHtmlContent(Name, Url) {
+        const EscapeHtml = (Value) => Value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+        const Heading = "<h2>" + EscapeHtml(Name) + "</h2>";
+        let Chapter = await this.fetchChapter(Url, "");
+        let Token = "";
+        // Only locked chapters need your login.
+        if (Chapter && Chapter.is_locked && !Chapter.content_html) {
+            Token = await this.getWebViewToken();
+            if (Token) Chapter = await this.fetchChapter(Url, Token);
+            const SavedToken = this.getSavedToken();
+            if (SavedToken && (!Token || (Chapter && Chapter.is_locked))) {
+                Token = SavedToken;
+                Chapter = await this.fetchChapter(Url, Token);
+            }
+        }
+        if (Chapter && Chapter.content_html) {
+            // Paragraph gap: adds the chosen number of blank lines after each paragraph.
+            const SavedGap = parseInt(new SharedPreferences().get("paragraph_gap"), 10);
+            const Gap = "<br>".repeat(SavedGap >= 0 ? SavedGap : 1);
+            // Scene breaks (*** or * * *): center them and gray them out.
+            const Content = Chapter.content_html.replace(/<p\b[^>]*>([\s\S]*?)<\/p>/gi, (Paragraph, Inner) => {
+                const Plain = Inner.replace(/<[^>]*>|&nbsp;|\s/g, "");
+                if (!/^([*＊∗⁎✱]|&ast;|&#42;){3,}$/.test(Plain)) return Paragraph;
+                // Not a <p>: the reader's own paragraph alignment would override ours.
+                return '<center style="text-align: center; color: #888888;">* * *</center>';
+            });
+            return Heading + "\n" + this.italicizeThoughts(Content).replace(/<\/(p|center)>/gi, "$&" + Gap);
+        }
+        if (Chapter && Chapter.is_locked) {
+            return Token
+                ? "<p>The site says this chapter is locked for your login. Log in again in the app's WebView, and check that your subscription is active.</p>"
+                : "<p>This chapter is locked. If your subscription includes it, log in to Asura in the app's WebView, then reload this chapter.</p>";
+        }
+
+        return "<p>Could not load this chapter. Try again, or open it on the website.</p>";
+    }
+
+    async cleanHtmlContent(Html) {
+        return Html;
+    }
+
+    getFilterList() {
+        const MakeSelect = (Type, Name, Options) => ({
+            type_name: "SelectFilter", type: Type, name: Name, state: 0,
+            values: Options.map((Option) => ({ type_name: "SelectOption", name: Option[0], value: Option[1] }))
+        });
+        return [
+            {
+                type_name: "GroupFilter", type: "genres", name: "Genres",
+                state: [
+                    ["Action", "Action"], ["Adventure", "Adventure"], ["Comedy", "Comedy"],
+                    ["Crazy MC", "crazy-mc"], ["Dark Fantasy", "dark-fantasy"], ["Fantasy", "Fantasy"],
+                    ["Martial Arts", "martial-arts"], ["Murim", "Murim"], ["Mystery", "Mystery"],
+                    ["Psychological", "Psychological"], ["Revenge", "Revenge"], ["Romance", "Romance"],
+                    ["Supernatural", "Supernatural"]
+                ].map((Option) => ({ type_name: "CheckBox", type: "genre", name: Option[0], value: Option[1], state: false }))
+            },
+            MakeSelect("status", "Status", [
+                ["All", ""], ["Ongoing", "ongoing"], ["Completed", "completed"],
+                ["Hiatus", "hiatus"], ["Dropped", "dropped"]
+            ]),
+            { type_name: "TextFilter", type: "min_chapters", name: "Minimum Chapters", state: "" },
+            MakeSelect("sort", "Sort By", [
+                ["Latest Update", "update"], ["Title A-Z", "az"], ["Title Z-A", "za"], ["Highest Rated", "rating"],
+                ["Most Chapters", "chapter_count"], ["Most Bookmarks", "bookmarks"]
+            ])
+        ];
+    }
+
+    getSourcePreferences() {
+        return [{
+            key: "page_size",
+            listPreference: {
+                title: "Page Size",
+                summary: "Novels loaded at a time in Popular and Latest.",
+                valueIndex: 1,
+                entries: ["10", "20", "40", "60"],
+                entryValues: ["10", "20", "40", "60"]
+            }
+        }, {
+            key: "paragraph_gap",
+            listPreference: {
+                title: "Paragraph Gap",
+                summary: "Extra space between paragraphs.",
+                valueIndex: 1,
+                entries: ["None", "Normal", "Large", "Extra Large"],
+                entryValues: ["0", "1", "2", "3"]
+            }
+        }, {
+            key: "auth_token",
+            editTextPreference: {
+                title: "Asura Login Token",
+                summary: "Optional. Only if WebView login does not work. Keep it private.",
+                value: "",
+                dialogTitle: "Asura Login Token",
+                dialogMessage: "Paste the Authorization value from your own login."
+            }
+        }];
+    }
+}
