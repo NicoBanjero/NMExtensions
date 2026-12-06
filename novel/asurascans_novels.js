@@ -7,9 +7,9 @@ const mangayomiSources = [{
     "typeSource": "single",
     "itemType": 2,
     "isNsfw": false,
-    "version": "0.0.30",
+    "version": "0.0.31",
     "pkgPath": "",
-    "notes": "Small bug fixes.."
+    "notes": "Edge-case fixes.. bugs, ugh"
 }];
 
 // The page size the site itself uses.
@@ -228,14 +228,27 @@ class DefaultExtension extends MProvider {
             // Take the number from the address and cut it off before looking
             // for the date, which can be glued to it on untitled chapters.
             const ChapterNumber = ChapterPath.split("/chapter/")[1].replace(/[/?#].*$/, "");
-            const Prefix = Text.match(new RegExp("^Chapter\\s*" + ChapterNumber.replace(/\./g, "\\.")));
+            const Prefix = Text.match(new RegExp("^Chapter\\s*" + ChapterNumber.replace(/\./g, "\\.") + "(?![\\d.]*\\d)"));
             let Remainder = Prefix ? Text.slice(Prefix[0].length) : Text.replace(/^Chapter\s*/, "");
             const DateMatch = Remainder.match(TrailingDatePattern);
-            if (DateMatch) Remainder = Remainder.slice(0, DateMatch.index);
+            let DateText = DateMatch && DateMatch[1];
+            if (DateMatch) {
+                Remainder = Remainder.slice(0, DateMatch.index);
+                // A title ending in a number can be glued to the date ("Resolve 3" + "14h").
+                // Hours, days, weeks and months have limits, so the extra digits go back to the title.
+                const Relative = DateText.match(/^(\d+)\s*(mo|[smhdwy])\s*ago$/);
+                const Limit = Relative && { s: 59, m: 59, h: 23, d: 6, w: 4, mo: 11, y: 99 }[Relative[2]];
+                if (Relative && +Relative[1] > Limit) {
+                    let Cut = 1;
+                    while (Cut < Relative[1].length && +Relative[1].slice(Cut) > Limit) Cut++;
+                    Remainder += Relative[1].slice(0, Cut);
+                    DateText = Relative[1].slice(Cut) + Relative[2] + " ago";
+                }
+            }
             Remainder = Remainder.trim();
             Text = "Chapter " + (Prefix ? ChapterNumber + (Remainder ? " " + Remainder : "") : Remainder || ChapterNumber);
             const Chapter = { name: Text, url: this.site + ChapterPath };
-            const Timestamp = this.toTimestamp(DateMatch && DateMatch[1]);
+            const Timestamp = this.toTimestamp(DateText);
             if (Timestamp) Chapter.dateUpload = Timestamp;
             Chapters.push(Chapter);
         }
@@ -474,7 +487,7 @@ class DefaultExtension extends MProvider {
                 summary: "Sounds in capitals between asterisks, like *BOOM*.",
                 entries: ["Bold", "Italic"],
                 entryValues: ["bold", "italic"],
-                values: ["bold", "italic"]
+                values: ["bold"]
             }
         }, {
             key: "thought_format",
