@@ -7,9 +7,9 @@ const mangayomiSources = [{
     "typeSource": "single",
     "itemType": 2,
     "isNsfw": false,
-    "version": "0.1.0",
+    "version": "0.1.1",
     "pkgPath": "",
-    "notes": "Complete rework for better performance and readability. (back-end)!!!"
+    "notes": "Bug fix.."
 }];
 
 const DefaultPageSize = 20;
@@ -67,7 +67,7 @@ class DefaultExtension extends MProvider {
         return { "Referer": this.site + "/" };
     }
 
-    // The app can read UTF-8 as Latin-1, which garbles quotes and accents. Looks straight out of the matrix otherwise.
+    // The app can read UTF-8 as Latin-1, which garbles quotes and accents.
     fixEncoding(Text) {
         if (/[^\x00-\xff]/.test(Text)) return Text;
         try {
@@ -168,7 +168,7 @@ class DefaultExtension extends MProvider {
         return [Title, String(Date.now() - Age)];
     }
 
-    // The site adds a code such as -ce13e3a9 to novel addresses; saved links leave it out. Otherwise updating gets broken... 
+    // The site adds a code such as -ce13e3a9 to novel addresses; saved links leave it out.
     removeSiteCode(Path) {
         return Path.replace(/-[0-9a-f]{8}(?=\/|$)/, "");
     }
@@ -199,7 +199,7 @@ class DefaultExtension extends MProvider {
             if (!ChapterPath.startsWith(Path + "/chapter/") || Chapters.has(ChapterPath) || !/^Chapter\s*\d/.test(Text)) continue;
             const ChapterNumber = ChapterPath.split("/chapter/")[1].replace(/[/?#].*$/, "");
             const Rest = Text.replace(/^Chapter\s*/, "");
-            const HasNumber = new RegExp("^" + ChapterNumber.replace(/\./g, "\\.") + "(?![\\d.]*\\d)").test(Rest);
+            const HasNumber = Rest.startsWith(ChapterNumber);
             const [Title, Uploaded] = this.splitDate(HasNumber ? Rest.slice(ChapterNumber.length) : Rest);
             const Name = "Chapter " + (HasNumber ? (ChapterNumber + " " + Title.trim()).trim() : Title.trim() || ChapterNumber);
             Chapters.set(ChapterPath, { name: Name, url: this.site + ChapterPath, ...(Uploaded && { dateUpload: Uploaded }), Order: parseFloat(ChapterNumber) || 0 });
@@ -318,13 +318,13 @@ class DefaultExtension extends MProvider {
             const EffectsStyle = this.readStyle("effects_format", ["bold"]);
             const ThoughtStyle = this.readStyle("thought_format", ["italic"]);
 
-            // drops the "=====" lines the site puts under titles. It looked disgusting it had to go ngl..
+            // Drops the "=====" lines the site puts under titles.
             const Cleaned = Chapter.content_html
                 .replace(/<(p|h[1-6]|div)\b[^>]*>(\s*<[^>]+>)*\s*={3,}\s*(<[^>]+>\s*)*<\/\1>/gi, "")
                 .replace(/={3,}/g, "");
             const Content = Cleaned.replace(/(<p\b[^>]*>)([\s\S]*?)(<\/p>)/gi, (Paragraph, Open, Inner, Close) => {
                 const Plain = this.simplifyText(Inner.replace(/<[^>]*>/g, "")).trim();
-                // not a <p>: the reader's own paragraph alignment would override extensions custom.
+                // Not a <p>: the reader's own paragraph alignment would override ours.
                 if (this.isSceneBreak(Plain.replace(/\s/g, ""), SceneBreaks)) return '<center style="text-align: center; color: #888888; font-size: 1.3em;">* * *</center>';
                 if (BracketStyle && /^\[\s*["“][^"“”]*["”]\s*\]$/.test(Plain)) return Open + this.applyStyle(BracketStyle, Inner) + Close;
                 if (QuoteStyle && /^["“][^"“”]*["”]$/.test(Plain)) return Open + this.applyStyle(QuoteStyle, Inner) + Close;
@@ -385,12 +385,12 @@ class DefaultExtension extends MProvider {
             key: Key,
             listPreference: { title: Title, summary: Summary, valueIndex: 1, entries: Entries, entryValues: Values }
         });
-        return [ // You can't tell me that this isnt nicer to look at than the previous versions..
+        return [
             List("page_size", "Page Size", "Novels loaded at a time in Popular and Latest.", ["10", "20", "40", "60"], ["10", "20", "40", "60"]),
             List("paragraph_gap", "Paragraph Gap", "Extra space between paragraphs.", ["None", "Normal", "Large", "Extra Large"], ["0", "1", "2", "3"]),
             Text("scene_breaks", "Scene Break Markers", "Lines that count as a scene break, separated by commas. Example: ***, ...",
                 "A line made only of one of these is shown centered and grayed out. Separate with commas.", "***"),
-            Choice("effects_format", "Effects Text Style", "Sounds in capitals between asterisks, like *BOOM*.", ["bold", "italic"]),
+            Choice("effects_format", "Effects Text Style", "Sounds in capitals between asterisks, like *BOOM*.", ["bold"]),
             Choice("thought_format", "Thought Text Style", "Thoughts written as 'like this' or *like this*.", ["italic"]),
             Choice("quote_format", "Standalone Quote Style", "Lines that are only a quote, with no text before or after.", []),
             Choice("bracket_quote_format", "Bracketed Quote Style", "Lines that are only a quote inside brackets.", []),
