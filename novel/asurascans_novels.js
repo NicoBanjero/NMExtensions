@@ -7,9 +7,9 @@ const mangayomiSources = [{
     "typeSource": "single",
     "itemType": 2,
     "isNsfw": false,
-    "version": "0.0.28",
+    "version": "0.0.29",
     "pkgPath": "",
-    "notes": "I really badly needed this ngl."
+    "notes": "More Settings YAY!!!!!"
 }];
 
 // The page size the site itself uses.
@@ -174,14 +174,31 @@ class DefaultExtension extends MProvider {
         return String(Date.now() - +RelativeDate[1] * UnitMs[RelativeDate[2]]);
     }
 
+    // The site adds a code such as -ce13e3a9 to novel addresses, and it may
+    // change. Saved links leave it out, so reading progress stays matched.
+    removeSiteCode(Path) {
+        return Path.replace(/-[0-9a-f]{8}(?=\/|$)/, "");
+    }
+
     async getDetail(Url) {
-        const Path = (Url || "").trim()
+        const RequestedPath = (Url || "").trim()
             .replace(/^https?:\/\/[^/]+/, "")
             .replace(/[?#].*$/, "")
             .replace(/\/$/, "");
+        const Path = this.removeSiteCode(RequestedPath);
         if (!/^\/novels\/[^/]+$/.test(Path)) throw new Error('Not a novel URL: "' + Url + '"');
-        const Response = await new Client().get(this.site + Path, this.getHeaders(this.site));
-        const PageDocument = new Document(this.fixEncoding(Response.body));
+        const LoadPage = async (PagePath) => {
+            const Response = await new Client().get(this.site + PagePath, this.getHeaders(this.site));
+            return new Document(this.fixEncoding(Response.body));
+        };
+        const GetChapterPath = (Link) => (Link.attr("href") || "").replace(/^https?:\/\/[^/]+/, "");
+        let PageDocument = await LoadPage(Path);
+        // If the chapter links use a newer address, load that page: it is the
+        // current one, while the address without the code can lag behind.
+        const CurrentPath = PageDocument.select('a[href*="/chapter/"]')
+            .map((Link) => GetChapterPath(Link).split("/chapter/")[0])
+            .find((Candidate) => Candidate !== Path && this.removeSiteCode(Candidate) === Path);
+        if (CurrentPath) PageDocument = await LoadPage(CurrentPath);
         const GetMetaContent = (Property) => {
             const Element = PageDocument.selectFirst('meta[property="' + Property + '"]');
             return Element ? Element.attr("content") || "" : "";
@@ -202,7 +219,7 @@ class DefaultExtension extends MProvider {
         const SeenSlugs = {};
         const Chapters = [];
         for (const Link of PageDocument.select('a[href*="/chapter/"]')) {
-            const ChapterPath = (Link.attr("href") || "").replace(/^https?:\/\/[^/]+/, "");
+            const ChapterPath = this.removeSiteCode(GetChapterPath(Link));
             if (!ChapterPath.startsWith(Path + "/chapter/") || SeenSlugs[ChapterPath]) continue;
             let Text = this.squash(Link.text);
             // Skips the "First Chapter" and "Latest Chapter" buttons.
@@ -254,7 +271,7 @@ class DefaultExtension extends MProvider {
 
     // The site decides what your account may open. Returns null on failure.
     async fetchChapter(Url, Token) {
-        const UrlParts = Url.match(/\/novels\/([^/?#]+)\/chapter\/([^/?#]+)/);
+        const UrlParts = this.removeSiteCode(Url).match(/\/novels\/([^/?#]+)\/chapter\/([^/?#]+)/);
         if (!UrlParts) return null;
         const Headers = this.getHeaders(Url);
         // The token is only ever sent to the Asura API.
@@ -268,8 +285,53 @@ class DefaultExtension extends MProvider {
         }
     }
 
+    // Reads a Bold / Italic selector and returns "none", "bold", "italic" or "bolditalic".
+    // Anything that cannot be read gives the fallback.
+    readStyle(Key, Fallback) {
+        let Chosen = new SharedPreferences().get(Key);
+        if (typeof Chosen === "string") {
+            try { Chosen = JSON.parse(Chosen); } catch (Failure) { Chosen = null; }
+        }
+        if (!Array.isArray(Chosen)) return Fallback;
+        const Bold = Chosen.includes("bold");
+        const Italic = Chosen.includes("italic");
+        return Bold && Italic ? "bolditalic" : Bold ? "bold" : Italic ? "italic" : "none";
+    }
+
+    // Wraps text in bold and/or italic tags, or leaves it as it is.
+    applyStyle(Style, Html) {
+        if (Style === "bolditalic") return "<b><i>" + Html + "</i></b>";
+        if (Style === "bold") return "<b>" + Html + "</b>";
+        if (Style === "italic") return "<i>" + Html + "</i>";
+        return Html;
+    }
+
+    // Turns look-alike characters into plain ones so they can be compared.
+    simplifyText(Text) {
+        return Text
+            .replace(/&ast;|&#0*42;|&#x0*2a;/gi, "*").replace(/[＊∗⁎✱]/g, "*")
+            .replace(/&hellip;|&#0*8230;|&#x0*2026;|…/gi, "...")
+            .replace(/&quot;|&#0*34;|&#x0*22;/gi, '"')
+            .replace(/&ldquo;|&rdquo;|&#0*822[01];|&#x0*201[cd];/gi, (Quote) => /l|c$|0$/i.test(Quote) && /ldquo|8220|201c/i.test(Quote) ? "“" : "”")
+            .replace(/&nbsp;|\u00a0/gi, " ");
+    }
+
+    // The scene break markers you typed in the settings, as plain text.
+    getSceneBreaks() {
+        const Saved = new SharedPreferences().get("scene_breaks");
+        const Text = Saved && String(Saved).trim() ? String(Saved) : "***";
+        return Text.split(",").map((Marker) => this.simplifyText(Marker).replace(/\s/g, "")).filter(Boolean);
+    }
+
+    // A marker such as *** or ... also matches longer runs of the same character.
+    isSceneBreak(Plain, Markers) {
+        return Plain !== "" && Markers.some((Marker) =>
+            Plain === Marker ||
+            (new Set(Marker).size === 1 && Plain.length >= Marker.length && [...Plain].every((Character) => Character === Marker[0])));
+    }
+
     // Formats asterisks and quoted thoughts in the text only, never inside tags.
-    italicizeThoughts(Html) {
+    italicizeThoughts(Html, EffectsStyle, ThoughtStyle) {
         return Html.replace(/&#0*39;|&#x0*27;|&apos;/gi, "'")
             .replace(/&#0*42;|&#x0*2a;|&ast;/gi, "*")
             .split(/(<[^>]*>)/)
@@ -278,11 +340,11 @@ class DefaultExtension extends MProvider {
                 // All capitals, such as *BOOM*, is a sound: bold. Other text is italic.
                 .replace(ItalicPattern, (Match, Before, Words) => {
                     const IsSound = Words === Words.toUpperCase() && /[A-Z].*[A-Z]/.test(Words);
-                    return Before + (IsSound ? "<b>" + Words + "</b>" : "<i>" + Words + "</i>");
+                    return Before + (IsSound ? this.applyStyle(EffectsStyle, Words) : this.applyStyle(ThoughtStyle, Words));
                 })
                 // Quotes right after a new tag were already italicized above.
                 .split(/(<[^>]*>)/)
-                .map((Piece) => Piece.replace(ThoughtPattern, "$1<i>$2</i>"))
+                .map((Piece) => Piece.replace(ThoughtPattern, (Match, Before, Words) => Before + this.applyStyle(ThoughtStyle, Words)))
                 .join(""))
             .join("");
     }
@@ -306,14 +368,28 @@ class DefaultExtension extends MProvider {
             // Paragraph gap: adds the chosen number of blank lines after each paragraph.
             const SavedGap = parseInt(new SharedPreferences().get("paragraph_gap"), 10);
             const Gap = "<br>".repeat(SavedGap >= 0 ? SavedGap : 1);
-            // Scene breaks (*** or * * *): center them and gray them out.
-            const Content = Chapter.content_html.replace(/<p\b[^>]*>([\s\S]*?)<\/p>/gi, (Paragraph, Inner) => {
-                const Plain = Inner.replace(/<[^>]*>|&nbsp;|\s/g, "");
-                if (!/^([*＊∗⁎✱]|&ast;|&#42;){3,}$/.test(Plain)) return Paragraph;
-                // Not a <p>: the reader's own paragraph alignment would override ours.
-                return '<center style="text-align: center; color: #888888;">* * *</center>';
+            const SceneBreaks = this.getSceneBreaks();
+            const QuoteStyle = this.readStyle("quote_format", "none");
+            const BracketStyle = this.readStyle("bracket_quote_format", "none");
+            const EffectsStyle = this.readStyle("effects_format", "bold");
+            const ThoughtStyle = this.readStyle("thought_format", "italic");
+            // Paragraph by paragraph: scene breaks, then lines that are only a quote.
+            const Content = Chapter.content_html.replace(/(<p\b[^>]*>)([\s\S]*?)(<\/p>)/gi, (Paragraph, Open, Inner, Close) => {
+                const Spaced = this.simplifyText(Inner.replace(/<[^>]*>/g, "")).trim();
+                if (this.isSceneBreak(Spaced.replace(/\s/g, ""), SceneBreaks)) {
+                    // Not a <p>: the reader's own paragraph alignment would override ours.
+                    return '<center style="text-align: center; color: #888888; font-size: 1.3em;">* * *</center>';
+                }
+                if (BracketStyle !== "none" && /^\[\s*["“][^"“”]*["”]\s*\]$/.test(Spaced)) {
+                    return Open + this.applyStyle(BracketStyle, Inner) + Close;
+                }
+                // A line that is only one quote, with nothing before or after it.
+                if (QuoteStyle !== "none" && /^["“][^"“”]*["”]$/.test(Spaced)) {
+                    return Open + this.applyStyle(QuoteStyle, Inner) + Close;
+                }
+                return Paragraph;
             });
-            return Heading + "\n" + this.italicizeThoughts(Content).replace(/<\/(p|center)>/gi, "$&" + Gap);
+            return Heading + "\n" + this.italicizeThoughts(Content, EffectsStyle, ThoughtStyle).replace(/<\/(p|center)>/gi, "$&" + Gap);
         }
         if (Chapter && Chapter.is_locked) {
             return Token
@@ -374,6 +450,51 @@ class DefaultExtension extends MProvider {
                 valueIndex: 1,
                 entries: ["None", "Normal", "Large", "Extra Large"],
                 entryValues: ["0", "1", "2", "3"]
+            }
+        }, {
+            key: "scene_breaks",
+            editTextPreference: {
+                title: "Scene Break Markers",
+                summary: "Lines that count as a scene break, separated by commas. Example: ***, ...",
+                value: "***",
+                dialogTitle: "Scene Break Markers",
+                dialogMessage: "A line made only of one of these is shown centered and grayed out. Separate with commas."
+            }
+        }, {
+            key: "effects_format",
+            multiSelectListPreference: {
+                title: "Effects Text Style",
+                summary: "Sounds in capitals between asterisks, like *BOOM*.",
+                entries: ["Bold", "Italic"],
+                entryValues: ["bold", "italic"],
+                values: ["bold", "italic"]
+            }
+        }, {
+            key: "thought_format",
+            multiSelectListPreference: {
+                title: "Thought Text Style",
+                summary: "Thoughts written as 'like this' or *like this*.",
+                entries: ["Bold", "Italic"],
+                entryValues: ["bold", "italic"],
+                values: ["italic"]
+            }
+        }, {
+            key: "quote_format",
+            multiSelectListPreference: {
+                title: "Standalone Quote Style",
+                summary: "Lines that are only a quote, with no text before or after.",
+                entries: ["Bold", "Italic"],
+                entryValues: ["bold", "italic"],
+                values: []
+            }
+        }, {
+            key: "bracket_quote_format",
+            multiSelectListPreference: {
+                title: "Bracketed Quote Style",
+                summary: "Lines that are only a quote inside brackets.",
+                entries: ["Bold", "Italic"],
+                entryValues: ["bold", "italic"],
+                values: []
             }
         }, {
             key: "auth_token",
