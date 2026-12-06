@@ -7,9 +7,9 @@ const mangayomiSources = [{
     "typeSource": "single",
     "itemType": 2,
     "isNsfw": false,
-    "version": "0.0.29",
+    "version": "0.0.30",
     "pkgPath": "",
-    "notes": "More Settings YAY!!!!!"
+    "notes": "Small bug fixes.."
 }];
 
 // The page size the site itself uses.
@@ -351,7 +351,6 @@ class DefaultExtension extends MProvider {
 
     async getHtmlContent(Name, Url) {
         const EscapeHtml = (Value) => Value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
-        const Heading = "<h2>" + EscapeHtml(Name) + "</h2>";
         let Chapter = await this.fetchChapter(Url, "");
         let Token = "";
         // Only locked chapters need your login.
@@ -374,7 +373,11 @@ class DefaultExtension extends MProvider {
             const EffectsStyle = this.readStyle("effects_format", "bold");
             const ThoughtStyle = this.readStyle("thought_format", "italic");
             // Paragraph by paragraph: scene breaks, then lines that are only a quote.
-            const Content = Chapter.content_html.replace(/(<p\b[^>]*>)([\s\S]*?)(<\/p>)/gi, (Paragraph, Open, Inner, Close) => {
+            // Removes stray "=====" lines (the site's title underline) before anything else.
+            const CleanHtml = Chapter.content_html
+                .replace(/<(p|h[1-6]|div)\b[^>]*>(\s*<[^>]+>)*\s*={3,}\s*(<[^>]+>\s*)*<\/\1>/gi, "")
+                .replace(/={3,}/g, "");
+            const Content = CleanHtml.replace(/(<p\b[^>]*>)([\s\S]*?)(<\/p>)/gi, (Paragraph, Open, Inner, Close) => {
                 const Spaced = this.simplifyText(Inner.replace(/<[^>]*>/g, "")).trim();
                 if (this.isSceneBreak(Spaced.replace(/\s/g, ""), SceneBreaks)) {
                     // Not a <p>: the reader's own paragraph alignment would override ours.
@@ -389,7 +392,11 @@ class DefaultExtension extends MProvider {
                 }
                 return Paragraph;
             });
-            return Heading + "\n" + this.italicizeThoughts(Content, EffectsStyle, ThoughtStyle).replace(/<\/(p|center)>/gi, "$&" + Gap);
+            // Chapter title only (never the novel name or just the number); nothing if untitled.
+            const RawTitle = String(Chapter.title || Chapter.chapter_title || Chapter.name || "");
+            const ChapterTitle = this.squash(RawTitle).replace(/^chapter\s*[\d.]+\s*[-:–—.]*\s*/i, "").trim();
+            const Heading = ChapterTitle && !/^[\d.]+$/.test(ChapterTitle) ? '<p style="font-size: 1.3em;"><b>' + EscapeHtml(ChapterTitle) + "</b></p>" : "";
+            return Heading + this.italicizeThoughts(Content, EffectsStyle, ThoughtStyle).replace(/<\/(p|center)>/gi, "$&" + Gap);
         }
         if (Chapter && Chapter.is_locked) {
             return Token
