@@ -1,0 +1,23 @@
+[
+  {
+    "name": "Asura Scans",
+    "lang": "en",
+    "baseUrl": "https://asurascans.com",
+    "apiUrl": "https://api.asurascans.com",
+    "iconUrl": "https://asurascans.com/images/logo.webp",
+    "typeSource": "single",
+    "itemType": 2,
+    "isNsfw": false,
+    "version": "0.1.1",
+    "pkgPath": "",
+    "notes": "Back-end rework, no changes to front-end.",
+    "id": 1357836819,
+    "sourceCodeUrl": "https://raw.githubusercontent.com/NicoBanjero/NMExtensions/main/NovelExtensions/AsuraScans.js",
+    "sourceCodeLanguage": 1,
+    "appMinVerReq": "",
+    "dateFormat": "",
+    "dateFormatLocale": "",
+    "hasCloudflare": false,
+    "isFullData": false
+  }
+]
