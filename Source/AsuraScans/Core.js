@@ -1,17 +1,3 @@
-const mangayomiSources = [{
-    "name": "Asura Scans",
-    "lang": "en",
-    "baseUrl": "https://asurascans.com",
-    "apiUrl": "https://api.asurascans.com",
-    "iconUrl": "https://asurascans.com/images/logo.webp",
-    "typeSource": "single",
-    "itemType": 2,
-    "isNsfw": false,
-    "version": "0.1.1",
-    "pkgPath": "",
-    "notes": "Bug fix.."
-}];
-
 const DefaultPageSize = 20;
 const SearchPageSize = 100;
 const MonthNames = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
@@ -43,20 +29,16 @@ const ReadTokenScript = `(function () {
     }
     Check();
 })();`;
-const ThoughtPattern = /(^|[\s(\["“—–…-])(['‘](?=[^\s'‘’])(?:[^'‘’]|['’](?=[A-Za-zÀ-ÿ]))*?[^\s'‘’]['’])(?![A-Za-zÀ-ÿ0-9])/g;
-const BoldPattern = /(^|[^A-Za-zÀ-ÿ0-9*])\*\*(?=[^\s*])([^*]*?[^\s*])\*\*(?![A-Za-zÀ-ÿ0-9*])/g;
-const ItalicPattern = /(^|[^A-Za-zÀ-ÿ0-9*])\*(?=[^\s*])([^*]*?[^\s*])\*(?![A-Za-zÀ-ÿ0-9*])/g;
 const DatePattern = /(just now|yesterday|last week|(\d+)\s*(mo|[smhdwy])\s*ago|([A-Z][a-z]{2}) (\d{1,2}), (\d{4}))\s*$/;
 const Pref = (Key) => new SharedPreferences().get(Key);
-const EscapeHtml = (Value) => Value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 
-class DefaultExtension extends MProvider {
+class AsuraBase extends MProvider {
     get site() {
         return this.source.baseUrl.replace(/\/+$/, "").replace(/\/novels$/, "");
     }
 
     get api() {
-        return this.source.apiUrl.replace(/\/+$/, "") + "/api/novel-series";
+        return this.source.apiUrl.replace(/\/+$/, "") + this.apiPath;
     }
 
     get supportsLatest() {
@@ -67,7 +49,6 @@ class DefaultExtension extends MProvider {
         return { "Referer": this.site + "/" };
     }
 
-    // The app can read UTF-8 as Latin-1, which garbles quotes and accents.
     fixEncoding(Text) {
         if (/[^\x00-\xff]/.test(Text)) return Text;
         try {
@@ -94,7 +75,7 @@ class DefaultExtension extends MProvider {
     }
 
     toEntry(Novel) {
-        return { name: Novel.title, link: this.site + "/novels/" + Novel.slug, imageUrl: Novel.cover_url || this.site + "/images/logo.webp" };
+        return { name: Novel.title, link: this.site + "/" + this.section + "/" + Novel.slug, imageUrl: Novel.cover_url || Novel.cover || this.site + "/images/logo.webp" };
     }
 
     async listPage(SortOrder, PageNumber) {
@@ -150,9 +131,7 @@ class DefaultExtension extends MProvider {
         return { list: Results.map((Novel) => this.toEntry(Novel)), hasNextPage: false };
     }
 
-    // Splits a trailing date off a chapter title and returns [title, timestamp].
-    // A title ending in a number can be glued to the date ("Resolve 3" + "14h"),
-    // so digits beyond what the unit allows go back to the title.
+    // ugh
     splitDate(Text) {
         const Match = Text.match(DatePattern);
         if (!Match) return [Text, null];
@@ -168,14 +147,14 @@ class DefaultExtension extends MProvider {
         return [Title, String(Date.now() - Age)];
     }
 
-    // The site adds a code such as -ce13e3a9 to novel addresses; saved links leave it out.
+    // The site adds a code such as -ce13e3a9 to novel addresses; saved links leave it out. Otherwise refresh breaks.. headache.
     removeSiteCode(Path) {
         return Path.replace(/-[0-9a-f]{8}(?=\/|$)/, "");
     }
 
     async getDetail(Url) {
         const Path = this.removeSiteCode((Url || "").trim().replace(/^https?:\/\/[^/]+/, "").replace(/[?#].*$/, "").replace(/\/$/, ""));
-        if (!/^\/novels\/[^/]+$/.test(Path)) throw new Error('Not a novel URL: "' + Url + '"');
+        if (!new RegExp("^/" + this.section + "/[^/]+$").test(Path)) throw new Error('Not a ' + this.section + ' URL: "' + Url + '"');
         const LoadPage = async (PagePath) => new Document(await this.getText(this.site + PagePath));
         const ChapterLinks = (Page) => Page.select('a[href*="/chapter/"]').map((Link) => [(Link.attr("href") || "").replace(/^https?:\/\/[^/]+/, ""), Link]);
 
@@ -230,121 +209,31 @@ class DefaultExtension extends MProvider {
         return (Pref("auth_token") || "").trim().replace(/^(authorization:\s*)?(bearer\s+)?/i, "");
     }
 
-    async fetchChapter(Url, Token) {
-        const Parts = this.removeSiteCode(Url).match(/\/novels\/([^/?#]+)\/chapter\/([^/?#]+)/);
-        if (!Parts) return null;
+    // Loads one API address as JSON. The token is only ever sent to the Asura API. <3
+    async fetchJson(Url, Token) {
         const Headers = this.getHeaders(Url);
-        // The token is only ever sent to the Asura API.
-        if (Token && /^https:\/\/api\.asurascans\.com\//.test(this.api)) Headers["Authorization"] = "Bearer " + Token;
+        if (Token && /^https:\/\/api\.asurascans\.com\//.test(Url)) Headers["Authorization"] = "Bearer " + Token;
         try {
-            const Response = await new Client().get(this.api + "/" + Parts[1] + "/chapter/" + Parts[2], Headers);
-            const Json = JSON.parse(this.fixEncoding(Response.body));
+            const Json = JSON.parse(this.fixEncoding((await new Client().get(Url, Headers)).body));
             return Json.data || Json;
         } catch (Failure) {
             return null;
         }
     }
 
-    // Returns [open, close] tags for the chosen Bold / Italic selection, or null for none.
-    readStyle(Key, Fallback) {
-        let Chosen = Pref(Key);
-        if (typeof Chosen === "string") {
-            try { Chosen = JSON.parse(Chosen); } catch (Failure) { Chosen = null; }
-        }
-        if (!Array.isArray(Chosen)) Chosen = Fallback;
-        const Tags = ["bold", "italic"].filter((Style) => Chosen.includes(Style)).map((Style) => Style[0]);
-        return Tags.length ? [Tags.map((Tag) => "<" + Tag + ">").join(""), Tags.reverse().map((Tag) => "</" + Tag + ">").join("")] : null;
-    }
-
-    applyStyle(Style, Html) {
-        return Style ? Style[0] + Html + Style[1] : Html;
-    }
-
-    simplifyText(Text) {
-        return Text
-            .replace(/&ast;|&#0*42;|&#x0*2a;/gi, "*").replace(/[＊∗⁎✱]/g, "*")
-            .replace(/&hellip;|&#0*8230;|&#x0*2026;|…/gi, "...")
-            .replace(/&quot;|&#0*34;|&#x0*22;/gi, '"')
-            .replace(/&ldquo;|&#0*8220;|&#x0*201c;/gi, "“")
-            .replace(/&rdquo;|&#0*8221;|&#x0*201d;/gi, "”")
-            .replace(/&nbsp;| /gi, " ");
-    }
-
-    getSceneBreaks() {
-        const Text = String(Pref("scene_breaks") || "").trim() || "***";
-        return Text.split(",").map((Marker) => this.simplifyText(Marker).replace(/\s/g, "")).filter(Boolean);
-    }
-
-    // A marker such as *** or ... also matches longer runs of the same character.
-    isSceneBreak(Plain, Markers) {
-        Plain = Plain.replace(/\\/g, "");
-        return /^[*_~=#•·◆◇✦✧-]+$/.test(Plain) || Markers.some((Marker) =>
-            Plain === Marker || (new Set(Marker).size === 1 && Plain.length >= Marker.length && [...Plain].every((Character) => Character === Marker[0])));
-    }
-
-    // Formats asterisks and quoted thoughts in the text only, never inside tags.
-    italicizeThoughts(Html, EffectsStyle, ThoughtStyle) {
-        return Html.replace(/&#0*39;|&#x0*27;|&apos;/gi, "'")
-            .replace(/&#0*42;|&#x0*2a;|&ast;/gi, "*")
-            .split(/(<[^>]*>)/)
-            .map((Part) => Part.startsWith("<") ? Part : Part
-                .replace(BoldPattern, "$1<b>$2</b>")
-                .replace(ItalicPattern, (Match, Before, Words) =>
-                    Before + this.applyStyle(Words === Words.toUpperCase() && /[A-Z].*[A-Z]/.test(Words) ? EffectsStyle : ThoughtStyle, Words))
-                .split(/(<[^>]*>)/)
-                .map((Piece) => Piece.replace(ThoughtPattern, (Match, Before, Words) => Before + this.applyStyle(ThoughtStyle, Words)))
-                .join(""))
-            .join("");
-    }
-
-    async getHtmlContent(Name, Url) {
-        let Chapter = await this.fetchChapter(Url, "");
+    // Loads without login, if its locked it attempts using WebView then it fallbacks to the saved token.
+    async loadUnlocked(Load, HasContent) {
+        let Data = await Load("");
         let Token = "";
-        if (Chapter && Chapter.is_locked && !Chapter.content_html) {
+        if (Data && Data.is_locked && !HasContent(Data)) {
             for (const GetToken of [() => this.getWebViewToken(), () => this.getSavedToken()]) {
                 Token = await GetToken();
                 if (!Token) continue;
-                Chapter = await this.fetchChapter(Url, Token);
-                if (Chapter && Chapter.content_html) break;
+                Data = await Load(Token);
+                if (Data && HasContent(Data)) break;
             }
         }
-
-        if (Chapter && Chapter.content_html) {
-            const SavedGap = parseInt(Pref("paragraph_gap"), 10);
-            const Gap = "<br>".repeat(SavedGap >= 0 ? SavedGap : 1);
-            const SceneBreaks = this.getSceneBreaks();
-            const QuoteStyle = this.readStyle("quote_format", []);
-            const BracketStyle = this.readStyle("bracket_quote_format", []);
-            const EffectsStyle = this.readStyle("effects_format", ["bold"]);
-            const ThoughtStyle = this.readStyle("thought_format", ["italic"]);
-
-            // Drops the "=====" lines the site puts under titles.
-            const Cleaned = Chapter.content_html
-                .replace(/<(p|h[1-6]|div)\b[^>]*>(\s*<[^>]+>)*\s*={3,}\s*(<[^>]+>\s*)*<\/\1>/gi, "")
-                .replace(/={3,}/g, "");
-            const Content = Cleaned.replace(/(<p\b[^>]*>)([\s\S]*?)(<\/p>)/gi, (Paragraph, Open, Inner, Close) => {
-                const Plain = this.simplifyText(Inner.replace(/<[^>]*>/g, "")).trim();
-                // Not a <p>: the reader's own paragraph alignment would override ours.
-                if (this.isSceneBreak(Plain.replace(/\s/g, ""), SceneBreaks)) return '<center style="text-align: center; color: #888888; font-size: 1.3em;">* * *</center>';
-                if (BracketStyle && /^\[\s*["“][^"“”]*["”]\s*\]$/.test(Plain)) return Open + this.applyStyle(BracketStyle, Inner) + Close;
-                if (QuoteStyle && /^["“][^"“”]*["”]$/.test(Plain)) return Open + this.applyStyle(QuoteStyle, Inner) + Close;
-                return Paragraph;
-            });
-
-            const Title = this.squash(String(Chapter.title || Chapter.chapter_title || Chapter.name || "")).replace(/^chapter\s*[\d.]+\s*[-:–—.]*\s*/i, "");
-            const Heading = Title && !/^[\d.]+$/.test(Title) ? '<p style="font-size: 1.3em;"><b>' + EscapeHtml(Title) + "</b></p>" : "";
-            return Heading + this.italicizeThoughts(Content, EffectsStyle, ThoughtStyle).replace(/<\/(p|center)>/gi, "$&" + Gap);
-        }
-        if (Chapter && Chapter.is_locked) {
-            return Token
-                ? "<p>The site says this chapter is locked for your login. Log in again in the app's WebView, and check that your subscription is active.</p>"
-                : "<p>This chapter is locked. If your subscription includes it, log in to Asura in the app's WebView, then reload this chapter.</p>";
-        }
-        return "<p>Could not load this chapter. Try again, or open it on the website.</p>";
-    }
-
-    cleanHtmlContent(Html) {
-        return Html;
+        return [Data, Token];
     }
 
     getFilterList() {
@@ -359,42 +248,46 @@ class DefaultExtension extends MProvider {
             ["Supernatural", "Supernatural"]
         ];
         return [
+            Select("sort", "Sort By", [
+                ["Latest Update", "update"], ["Title A-Z", "az"], ["Title Z-A", "za"], ["Highest Rated", "rating"],
+                ["Most Chapters", "chapter_count"], ["Most Bookmarks", "bookmarks"]
+            ]),
             {
                 type_name: "GroupFilter", type: "genres", name: "Genres",
                 state: Genres.map(([Label, Value]) => ({ type_name: "CheckBox", type: "genre", name: Label, value: Value, state: false }))
             },
             Select("status", "Status", [["All", ""], ["Ongoing", "ongoing"], ["Completed", "completed"], ["Hiatus", "hiatus"], ["Dropped", "dropped"]]),
-            { type_name: "TextFilter", type: "min_chapters", name: "Minimum Chapters", state: "" },
-            Select("sort", "Sort By", [
-                ["Latest Update", "update"], ["Title A-Z", "az"], ["Title Z-A", "za"], ["Highest Rated", "rating"],
-                ["Most Chapters", "chapter_count"], ["Most Bookmarks", "bookmarks"]
-            ])
+            { type_name: "TextFilter", type: "min_chapters", name: "Minimum Chapters", state: "" }
         ];
     }
 
-    getSourcePreferences() {
-        const Choice = (Key, Title, Summary, Values) => ({
+    // Now we move onto settings and preferences, depends on what you like! <3
+    prefChoice(Key, Title, Summary, Values) {
+        return {
             key: Key,
             multiSelectListPreference: { title: Title, summary: Summary, entries: ["Bold", "Italic"], entryValues: ["bold", "italic"], values: Values }
-        });
-        const Text = (Key, Title, Summary, Dialog, Value) => ({
+        };
+    }
+
+    prefText(Key, Title, Summary, Dialog, Value) {
+        return {
             key: Key,
             editTextPreference: { title: Title, summary: Summary, value: Value, dialogTitle: Title, dialogMessage: Dialog }
-        });
-        const List = (Key, Title, Summary, Entries, Values) => ({
+        };
+    }
+
+    prefList(Key, Title, Summary, Entries, Values) {
+        return {
             key: Key,
             listPreference: { title: Title, summary: Summary, valueIndex: 1, entries: Entries, entryValues: Values }
-        });
-        return [
-            List("page_size", "Page Size", "Novels loaded at a time in Popular and Latest.", ["10", "20", "40", "60"], ["10", "20", "40", "60"]),
-            List("paragraph_gap", "Paragraph Gap", "Extra space between paragraphs.", ["None", "Normal", "Large", "Extra Large"], ["0", "1", "2", "3"]),
-            Text("scene_breaks", "Scene Break Markers", "Lines that count as a scene break, separated by commas. Example: ***, ...",
-                "A line made only of one of these is shown centered and grayed out. Separate with commas.", "***"),
-            Choice("effects_format", "Effects Text Style", "Sounds in capitals between asterisks, like *BOOM*.", ["bold"]),
-            Choice("thought_format", "Thought Text Style", "Thoughts written as 'like this' or *like this*.", ["italic"]),
-            Choice("quote_format", "Standalone Quote Style", "Lines that are only a quote, with no text before or after.", []),
-            Choice("bracket_quote_format", "Bracketed Quote Style", "Lines that are only a quote inside brackets.", []),
-            Text("auth_token", "Asura Login Token", "Optional. For Premium users to unlock Locked chapters manually.", "Paste the Authorization value.", "")
-        ];
+        };
+    }
+
+    get pageSizePreference() {
+        return this.prefList("page_size", "Page Size", "Items loaded at a time in Popular and Latest.", ["10", "20", "40", "60"], ["10", "20", "40", "60"]);
+    }
+
+    get tokenPreference() {
+        return this.prefText("auth_token", "Asura Login Token", "Optional. For Premium users to unlock Locked chapters manually.", "Paste the Authorization value.", "");
     }
 }
