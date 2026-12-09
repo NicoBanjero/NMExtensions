@@ -1,9 +1,7 @@
-# Novel-extensions
-A extensions for novels for the Mangayomi app.
+# NM Extensions
+A Repository of Extensions for both Manhwas and Novels for the Mangayomi App.
 
-
-Copy the following to repository URL to the app.
 ```
-https://raw.githubusercontent.com/NicoBanjero/Novel-extensions/refs/heads/main/index.json
+Being Reworked..
 ```
 
