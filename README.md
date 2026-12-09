@@ -4,10 +4,10 @@ Currently only AsuraScans... as the framework for other websites is already set 
 
 Copy the following for the Novel Extensions.
 ```
-https://raw.githubusercontent.com/NicoBanjero/NMExtensions/refs/heads/main/NovelIndex.json
+https://raw.githubusercontent.com/NicoBanjero/NMExtensions/main/NovelIndex.json
 ```
 
 Copy the following for the Manga Extensions.
 ```
-https://raw.githubusercontent.com/NicoBanjero/NMExtensions/refs/heads/main/MangaIndex.json
+https://raw.githubusercontent.com/NicoBanjero/NMExtensions/main/MangaIndex.json
 ```
