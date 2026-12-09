@@ -8,9 +8,9 @@ const mangayomiSources = [{
     "typeSource": "single",
     "itemType": 0,
     "isNsfw": false,
-    "version": "0.0.1", // hopefully works on the first try, but if not, I'll fix it in the next update. I hope, I Pray
+    "version": "0.0.2",
     "pkgPath": "",
-    "notes": "Back-end rework, no changes to front-end."
+    "notes": "Cloudfare fixing.. cloudfare... cloudfare.."
 }];
 
 // @include Core.js
@@ -22,6 +22,41 @@ class DefaultExtension extends AsuraBase {
 
     get apiPath() {
         return "/api/series";
+    }
+
+    htmlToText(Html) {
+        return (Html || "")
+            .replace(/<br\s*\/?>/gi, "\n").replace(/<\/p>/gi, "\n\n").replace(/<[^>]*>/g, "")
+            .replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&#0*39;/g, "'").replace(/&amp;/g, "&")
+            .replace(/\n{3,}/g, "\n\n").trim();
+    }
+
+    // the images themselves sit behind a cloudflare protection, so we fetch the details and images straight from the API. wunderbar
+    async getDetail(Url) {
+        const Match = this.removeSiteCode((Url || "").trim().replace(/^https?:\/\/[^/]+/, "").replace(/[?#].*$/, "").replace(/\/$/, "")).match(/^\/comics\/([^/]+)$/);
+        if (!Match) throw new Error('Not a comic URL: "' + Url + '"');
+        const Slug = Match[1];
+        const Info = await this.fetchJson(this.api + "/" + Slug, "");
+        const Series = Info && Info.series;
+        if (!Series) throw new Error("Could not load this comic.");
+        const List = await this.fetchJson(this.api + "/" + Slug + "/chapters", "");
+        const Chapters = (Array.isArray(List) ? List : [])
+            .sort((First, Second) => Second.number - First.number)
+            .map((Chapter) => ({
+                name: "Chapter " + Chapter.number,
+                url: this.site + "/comics/" + Slug + "/chapter/" + Chapter.number,
+                dateUpload: String(Date.parse(Chapter.published_at) || Date.now())
+            }));
+        return {
+            link: this.site + "/comics/" + Slug,
+            name: Series.title,
+            imageUrl: Series.cover || this.site + "/images/logo.webp",
+            description: this.htmlToText(Series.description),
+            author: Series.author || "",
+            status: StatusCodes[(Series.status || "").toLowerCase()] ?? 5,
+            genre: (Series.genres || []).map((Genre) => Genre.name),
+            chapters: Chapters
+        };
     }
 
     async getPageList(Url) {
